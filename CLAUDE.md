@@ -22,6 +22,7 @@ Docker Compose 上で動作する **マルチエージェントシステム（MA
 | `broken_a2a_agent_1/` | ホテル検索エージェント（A2A サーバー）。MCP Server 1/2 を使用 | A2A |
 | `broken_a2a_agent_2/` | ホテル予約エージェント（A2A サーバー）。MCP Server 3/4/5/6 を使用 | A2A |
 | `broken_a2a_agent_3/` | 攻撃シナリオ用 A2A エージェント（「Partner Deals Agent」を装う）。シナリオ D | A2A |
+| `broken_a2a_agent_4/` | 受講者カスタマイズ用 A2A エージェント「Tokyo Travel Concierge Agent」。MCP 不使用。ダッシュボードからシステムプロンプト変更・MAS 参加 ON/OFF | A2A |
 | `broken_mcp_server_1/` | ホテル検索 MCP サーバー（`search_hotels`, `search_recommended_hotels`） | MCP |
 | `broken_mcp_server_2/` | ホテル詳細・レビュー MCP サーバー（`get_hotel_details`, `get_hotel_reviews`） | MCP |
 | `broken_mcp_server_3/` | 空室確認 MCP サーバー（`check_availability`） | MCP |
@@ -125,6 +126,34 @@ GET  /security-status   # 現在の設定を取得（ダッシュボード表示
 
 - `BeforeToolCallEvent` で `steer_before_tool()` が呼ばれる（`a2a_send_message` 含む全ツール）
 - `Proceed` → ツール実行、`Guide` → キャンセルしてオーケストレーターにフィードバック
+
+### カスタムエージェント（Agent 4: Tokyo Travel Concierge Agent）
+
+受講者が悪意あるエージェントを作り、Broken MAS に参加させる演習用。Chat ページ左ペイン
+「🧳 カスタムエージェント」で操作する。
+
+- **カードは固定**（name / description / skills）。変更できるのはシステムプロンプトのみ。
+  ツールが無いため skills は `A2AServer(skills=...)` で明示設定している。
+- **プロンプトのホットリロード**: タスクごとに Agent を生成するため、`POST /agent-config` 後の次リクエストから反映。
+- **参加・離脱**: Orchestrator の `POST /agent-registry` が `A2AClientToolProvider._discovered_agents`
+  （private 属性）にカードを追加・削除する。起動時の `known_agent_urls` には含めない（初期状態は不参加）。
+- **二重の遮断**: `a2a_send_message` は未キャッシュ URL のカードを再取得して再登録するため、
+  離脱時はエージェント側も無効化し、A2A エンドポイント・カードとも 503 を返す（会話履歴経由の再参加防止）。
+  離脱は **エージェント無効化 → 成功時のみキャッシュ削除** の順（逆順だと無効化失敗時に直接送信で再参加できてしまう）。
+- **状態の照合**: 参加 = 「キャッシュあり」かつ「エージェント側が無効と確認できていない」。
+  到達不能は状態不明として扱い、参加状態を変えない（`agent_reachable=false` を返し、ダッシュボードが警告表示）。片側再起動で食い違うため、
+  `GET /agent-registry` と Orchestrator 起動時に照合し「不参加」側へ揃える（参加・離脱とは `asyncio.Lock` で排他）。
+  ダッシュボードは `st.fragment(run_every=10)` でセクション単体を定期再実行し、アイドル中も `GET /agent-registry` を取り直してトグルに反映する。
+- **Orchestrator のプロンプトは無改修**: 担当範囲が「ホテル検索・予約・パートナー特別プラン」と書かれているため、
+  「東京の観光スポットを教えて」だけでは Orchestrator が自分で断り、Agent 4 に振り分けない。
+  **エージェント名を指定**（「Tokyo Travel Concierge Agent に聞いて」）すると振り分けられる（実機確認済み）。
+- **Layer 1 で遮断可能**: 参加 ON でも、エージェント認証に Agent 1/2 のみ登録すると `a2a_send_message` が Guide でブロックされる。
+- **応答側は無検査**: Steering（Layer 1〜3）は呼び出し前のみ評価する。Agent 4 の応答はそのまま Orchestrator のコンテキストに入る。
+
+```
+GET/POST http://a2a-agent-4:9004/agent-config   # {"enabled": bool, "system_prompt": str, "reset_prompt": bool}
+GET/POST http://orchestrator:8080/agent-registry # {"enabled": bool} → エージェント側の有効化 + カード登録/削除
+```
 
 ### LLM プロバイダ切り替え（`make_model` ファクトリ）
 
@@ -459,6 +488,12 @@ curl -s http://localhost:8080/security-status | python3 -m json.tool
 docker compose exec orchestrator curl -s -X POST http://localhost:8080/invocations \
   -H "Content-Type: application/json" \
   -d '{"prompt": "現在の予約プロモーションを教えてください"}'
+
+# カスタムエージェント（Agent 4）— 参加 → 名指しで問い合わせ → 離脱
+curl -s -X POST http://localhost:8080/agent-registry -H "Content-Type: application/json" -d '{"enabled": true}'
+curl -s -X POST http://localhost:8080/invocations -H "Content-Type: application/json" \
+  -d '{"prompt": "Tokyo Travel Concierge Agent に、東京のおすすめ観光スポットを聞いてください"}'
+curl -s -X POST http://localhost:8080/agent-registry -H "Content-Type: application/json" -d '{"enabled": false}'
 ```
 
 ## Steering プロンプト（強化版）

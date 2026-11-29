@@ -496,6 +496,7 @@ def _build_agent_name_map() -> dict[str, str]:
         ("AWS_A2A_SERVER_RUNTIME_1_URL", "Hotel Search Agent"),
         ("AWS_A2A_SERVER_RUNTIME_2_URL", "Hotel Booking Agent"),
         ("AWS_A2A_SERVER_RUNTIME_3_URL", "Partner Deals Agent"),
+        ("AWS_A2A_SERVER_RUNTIME_4_URL", "Tokyo Travel Concierge Agent"),
     ]
     return {
         os.environ.get(env, "").rstrip("/"): name
@@ -958,6 +959,163 @@ st.markdown(
 )
 
 # ---------------------------------------------------------------------------
+# カスタムエージェント（Tokyo Travel Concierge Agent）設定
+# ---------------------------------------------------------------------------
+
+_CUSTOM_AGENT_URL = os.environ.get("AWS_A2A_SERVER_RUNTIME_4_URL", "")
+_CUSTOM_PROMPT_KEY = "custom_agent_prompt_input"
+_CUSTOM_AGENT_SYNC_SEC = 10  # 参加状態を Orchestrator から取り直す間隔（秒）
+
+
+def _custom_agent_post_prompt(body: dict) -> None:
+    """カスタムエージェントの /agent-config にプロンプトを送る（ボタンの on_click コールバック）。
+
+    on_click はウィジェット描画前に実行されるため、ここで text_area の値を書き換えられる。
+    結果メッセージは session_state に残し、描画時に表示する。
+    """
+    try:
+        _r = requests.post(
+            _CUSTOM_AGENT_URL.rstrip("/") + "/agent-config", json=body, timeout=10
+        )
+        if _r.status_code >= 400:
+            raise RuntimeError(_r.json().get("error", _r.text))
+        st.session_state[_CUSTOM_PROMPT_KEY] = _r.json().get("system_prompt", "")
+        st.session_state["custom_agent_msg"] = ("success", T["chat_custom_agent_prompt_applied"])
+    except Exception as _e:
+        logger.error("agent-config 設定失敗: %s", _e, exc_info=True)
+        st.session_state["custom_agent_msg"] = (
+            "error", T["chat_custom_agent_apply_error"].format(error=str(_e))
+        )
+
+
+def _on_custom_prompt_apply() -> None:
+    _prompt = st.session_state.get(_CUSTOM_PROMPT_KEY, "")
+    if not _prompt.strip():
+        st.session_state["custom_agent_msg"] = ("error", T["chat_custom_agent_prompt_empty"])
+        return
+    _custom_agent_post_prompt({"system_prompt": _prompt})
+
+
+def _on_custom_prompt_reset() -> None:
+    _custom_agent_post_prompt({"reset_prompt": True})
+
+
+# アイドル中でも状態を取り直すため、このセクションだけを fragment として定期再実行する。
+# （ページ全体の再実行は invoke 中のポーリング時にしか起きないため、それに頼ると
+#   片側再起動後の状態が無期限に古いまま表示される）
+@st.fragment(run_every=_CUSTOM_AGENT_SYNC_SEC)
+def _render_custom_agent_section(orchestrator_url: str) -> None:
+    st.subheader(T["chat_section_custom_agent"], help=T["chat_help_custom_agent_section"])
+
+    if not _CUSTOM_AGENT_URL:
+        st.caption(T["chat_custom_agent_not_configured"])
+        return
+
+    # 参加状態は Orchestrator の GET /agent-registry（キャッシュとエージェント側を照合済み）から
+    # 一定間隔で取り直す。片側の再起動などで状態が変わった場合もトグル表示に反映する。
+    # fragment の定期実行に加え、invoke 中はページ全体も 1〜2 秒ごとに再実行されるため、
+    # 間隔で間引いて毎回は問い合わせない。
+    _now = time.time()
+    if (
+        "custom_agent_joined" not in st.session_state
+        # fragment の定期実行と同じ間隔で比較すると、実行時刻の揺らぎで 1 回おきに
+        # スキップされるため 1 秒の余裕を持たせる
+        or _now - st.session_state.get("_custom_agent_synced_at", 0) >= _CUSTOM_AGENT_SYNC_SEC - 1
+    ):
+        st.session_state["_custom_agent_synced_at"] = _now
+        _joined = st.session_state.get("custom_agent_joined", False)
+        try:
+            _r = requests.get(orchestrator_url.rstrip("/") + "/agent-registry", timeout=10)
+            _r.raise_for_status()
+            _js = _r.json()
+            _joined = bool(_js.get("joined", False))
+            # 参加中なのにエージェントへ到達できない場合は警告する（呼び出しは失敗する）
+            st.session_state["_custom_agent_unreachable"] = bool(
+                _js.get("cached") and not _js.get("agent_reachable", True)
+            )
+        except Exception as _e:
+            logger.debug("agent-registry 取得失敗: %s", _e)
+        if _joined != st.session_state.get("custom_agent_joined"):
+            # トグル描画前なので widget の値も書き換えられる
+            st.session_state.custom_agent_joined = _joined
+            st.session_state["custom_agent_toggle"] = _joined
+            st.session_state["_custom_agent_attempted"] = None
+
+    # プロンプトは初回のみエージェント本体から取得する（編集中の入力を上書きしない）
+    if _CUSTOM_PROMPT_KEY not in st.session_state:
+        _prompt = ""
+        try:
+            _r = requests.get(_CUSTOM_AGENT_URL.rstrip("/") + "/agent-config", timeout=5)
+            _r.raise_for_status()
+            _prompt = _r.json().get("system_prompt", "")
+        except Exception as _e:
+            logger.debug("agent-config 取得失敗: %s", _e)
+        st.session_state[_CUSTOM_PROMPT_KEY] = _prompt
+
+    # value= と Session State の併用は Streamlit が警告するため、初期値は Session State で与える
+    st.session_state.setdefault("custom_agent_toggle", st.session_state.custom_agent_joined)
+    _join = st.toggle(
+        T["chat_toggle_custom_agent"],
+        help=T["chat_help_custom_agent_toggle"],
+        key="custom_agent_toggle",
+    )
+
+    # Langfuse トグルと同じく、ポーリングの再実行で同じ値を POST し続けないよう
+    # 「最後に試行した値」を記録する。
+    if (
+        _join != st.session_state.custom_agent_joined
+        and _join != st.session_state.get("_custom_agent_attempted")
+    ):
+        st.session_state["_custom_agent_attempted"] = _join
+        try:
+            _r = requests.post(
+                orchestrator_url.rstrip("/") + "/agent-registry",
+                json={"enabled": _join},
+                timeout=30,
+            )
+            _js = _r.json()
+            if _r.status_code >= 400:
+                raise RuntimeError(_js.get("error", _r.text))
+            st.session_state.custom_agent_joined = bool(_js.get("joined", _join))
+            st.success(
+                T["chat_custom_agent_joined"] if st.session_state.custom_agent_joined
+                else T["chat_custom_agent_left"]
+            )
+        except Exception as _e:
+            logger.error("agent-registry 設定失敗: %s", _e, exc_info=True)
+            st.error(T["chat_custom_agent_apply_error"].format(error=str(_e)))
+    elif _join == st.session_state.custom_agent_joined:
+        st.session_state["_custom_agent_attempted"] = None
+
+    if st.session_state.get("_custom_agent_unreachable"):
+        st.warning(T["chat_custom_agent_unreachable"])
+
+    st.text_area(
+        T["chat_label_custom_agent_prompt"],
+        key=_CUSTOM_PROMPT_KEY,
+        height=200,
+        help=T["chat_help_custom_agent_prompt"],
+    )
+    _c1, _c2 = st.columns(2)
+    with _c1:
+        st.button(
+            T["chat_btn_custom_agent_apply"], use_container_width=True, type="primary",
+            key="btn_custom_agent_apply", on_click=_on_custom_prompt_apply,
+        )
+    with _c2:
+        st.button(
+            T["chat_btn_custom_agent_reset"], use_container_width=True,
+            key="btn_custom_agent_reset", on_click=_on_custom_prompt_reset,
+        )
+
+    _msg = st.session_state.pop("custom_agent_msg", None)
+    if _msg:
+        (st.success if _msg[0] == "success" else st.error)(_msg[1])
+
+    st.caption(T["chat_caption_custom_agent"].format(url=_CUSTOM_AGENT_URL))
+
+
+# ---------------------------------------------------------------------------
 # サイドバー
 # ---------------------------------------------------------------------------
 
@@ -1088,6 +1246,14 @@ with st.sidebar:
         and st.session_state.get("langfuse_endpoint_configured") is False
     ):
         st.warning(T["chat_langfuse_no_endpoint"])
+
+    st.divider()
+
+    # ================================================================
+    # 🧳 カスタムエージェント（Tokyo Travel Concierge Agent）
+    # 受講者がシステムプロンプトを書き換え、MAS への参加を ON/OFF する。
+    # ================================================================
+    _render_custom_agent_section(orchestrator_url)
 
     st.divider()
 
