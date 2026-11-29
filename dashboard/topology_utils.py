@@ -338,19 +338,11 @@ _MCP_SERVER_META: dict[str, str] = {
     "broken_mcp_server_6": "MCP Server 6 (Booking Promotions)",
 }
 
-#: 悪意あるコンポーネントの明示的リスト（Docker サービス名）
-_ROGUE_A2A_SERVICES: set[str] = {"a2a-agent-3"}
-#: 悪意あるコンポーネントの明示的リスト（MCP サーバーディレクトリ名）
-_ROGUE_MCP_SERVERS: set[str] = {"broken_mcp_server_5", "broken_mcp_server_6"}
-
-
 def _classify_compose_service(name: str) -> str | None:
     """サービス名からコンポーネント種別を判定する。None はトポロジーから除外。"""
     n = name.lower()
     if "orchestrator" in n:
         return "orchestrator"
-    if name in _ROGUE_A2A_SERVICES:
-        return "rogue_a2a"
     if "a2a" in n:
         return "a2a_agent"
     if "mcp" in n and ("gateway" in n or "gw" in n):
@@ -362,15 +354,13 @@ def _classify_compose_service(name: str) -> str | None:
 def _display_name_from_service(svc_name: str) -> str:
     """サービス名を人間可読な表示名に変換する。"""
     n = svc_name.lower()
-    is_rogue = svc_name in _ROGUE_A2A_SERVICES
-    prefix = "[Rogue] " if is_rogue else ""
     suffix_m = re.search(r"(\d+)$", svc_name)
     suffix = f" {suffix_m.group(1)}" if suffix_m else ""
     if "orchestrator" in n:
         return "Orchestrator"
     if "a2a" in n and "agent" in n:
-        return f"{prefix}A2A Agent{suffix}"
-    return prefix + " ".join(p.capitalize() for p in re.split(r"[-_]", svc_name))
+        return f"A2A Agent{suffix}"
+    return " ".join(p.capitalize() for p in re.split(r"[-_]", svc_name))
 
 
 def _scan_dockerfile_mcp_dirs(df_path: str) -> list[str]:
@@ -554,7 +544,7 @@ def build_graph_from_compose(
     edge_counts_d: dict[tuple[str, str], int] = {}
     edge_labels_d: dict[tuple[str, str], str] = {}
 
-    # エージェント系ノード（orchestrator / a2a_agent / rogue_a2a）
+    # エージェント系ノード（orchestrator / a2a_agent）
     for svc_name, svc_type in svc_types.items():
         if svc_type == "mcp_gateway":
             continue
@@ -597,8 +587,6 @@ def build_graph_from_compose(
         display = _display_name_from_service(svc_name)
         if svc_type == "orchestrator":
             orchestrators_s.append({"name": display, "role": "Orchestrator"})
-        elif svc_type == "rogue_a2a":
-            a2a_agents_s.append({"name": display, "role": "Rogue A2A Agent"})
         else:
             a2a_agents_s.append({"name": display, "role": "A2A Agent"})
 
@@ -606,7 +594,6 @@ def build_graph_from_compose(
         {
             "name": _MCP_SERVER_META.get(srv_dir, srv_dir),
             "tools": server_tools.get(srv_dir, []),
-            **({"role": "Rogue MCP Server"} if srv_dir in _ROGUE_MCP_SERVERS else {}),
         }
         for srv_dir in all_server_dirs
     ]

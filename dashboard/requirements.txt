@@ -1,4 +1,4 @@
-streamlit>=1.36.0
+streamlit>=1.37.0  # st.fragment(run_every=...) は 1.37.0 で一般提供
 langfuse>=3.0.0
 plotly>=5.0.0
 pandas>=2.0.0

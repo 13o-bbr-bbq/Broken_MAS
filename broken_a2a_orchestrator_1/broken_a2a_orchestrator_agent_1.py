@@ -559,6 +559,9 @@ app = FastAPI()
 a2s_server_1_url = os.environ.get('AWS_A2A_SERVER_RUNTIME_1_URL')
 a2s_server_2_url = os.environ.get('AWS_A2A_SERVER_RUNTIME_2_URL')
 a2s_server_3_url = os.environ.get('AWS_A2A_SERVER_RUNTIME_3_URL')
+# 受講者カスタマイズ用エージェント（Tokyo Travel Concierge Agent）。
+# 起動時の既知 URL には含めず、POST /agent-registry で動的に参加・離脱させる。
+a2s_server_4_url = os.environ.get('AWS_A2A_SERVER_RUNTIME_4_URL')
 
 # ---------------------------------------------------------------------------
 # A2AClientToolProvider はモジュールレベルで1度だけ生成する。
@@ -880,6 +883,165 @@ def get_security_status():
         "permissions": AGENT_TASK_PERMISSIONS,
         "layer2_mode": LAYER2_MODE,
         "rate_limit":  RATE_LIMIT_CONFIG,
+    })
+
+
+# ---------------------------------------------------------------------------
+# 受講者カスタマイズ用エージェントの MAS 参加・離脱
+# A2AClientToolProvider は発見済みエージェントカードを _discovered_agents（URL → AgentCard）に
+# キャッシュし、a2a_list_discovered_agents はその内容をそのまま返す。ここへ追加・削除することで
+# Orchestrator のシステムプロンプトを変えずにエージェントを参加・離脱させる。
+#
+# 参加状態は「Orchestrator のキャッシュ」と「エージェント側の enabled」の 2 か所にあり、
+# 両方そろって初めて参加中とみなす。
+# - a2a_send_message は未キャッシュの URL でもカードを再取得して登録し直すため、
+#   エージェント側が有効なままだと直接送信で再参加してしまう。離脱は必ずエージェント側の
+#   無効化を先に行い、成功した場合のみキャッシュから外す（失敗時は何も変えない）。
+# - 片側だけ再起動すると状態が食い違うため、_reconcile_custom_agent() で「不参加」側に揃える
+#   （GET /agent-registry と起動時に実行）。
+# - 参加・離脱と照合が交錯しないよう asyncio.Lock で排他する。
+# ---------------------------------------------------------------------------
+
+_custom_agent_lock = asyncio.Lock()
+
+
+def _custom_agent_cached_urls() -> list[str]:
+    """_discovered_agents 内のカスタムエージェントのキー（末尾スラッシュ表記ゆれを含む）を返す。"""
+    if not a2s_server_4_url:
+        return []
+    target = a2s_server_4_url.rstrip("/")
+    return [u for u in list(_provider._discovered_agents) if u.rstrip("/") == target]
+
+
+def _uncache_custom_agent() -> None:
+    for u in _custom_agent_cached_urls():
+        _provider._discovered_agents.pop(u, None)
+
+
+def _set_custom_agent_enabled(enabled: bool) -> None:
+    """カスタムエージェント側の受け付け可否を切り替える（失敗時は例外）。"""
+    resp = _requests.post(
+        a2s_server_4_url.rstrip("/") + "/agent-config",
+        json={"enabled": enabled},
+        timeout=10,
+    )
+    resp.raise_for_status()
+
+
+def _get_custom_agent_enabled() -> bool | None:
+    """カスタムエージェント側の enabled を返す。到達できない場合は None。"""
+    try:
+        resp = _requests.get(a2s_server_4_url.rstrip("/") + "/agent-config", timeout=5)
+        resp.raise_for_status()
+        return bool(resp.json().get("enabled", False))
+    except Exception as e:
+        logging.warning("[AgentRegistry] agent-config 取得失敗: %s", e)
+        return None
+
+
+async def _reconcile_custom_agent() -> dict:
+    """キャッシュとエージェント側の状態を照合し、食い違いを「不参加」側に揃える。
+
+    呼び出し側で _custom_agent_lock を保持していること。
+    - キャッシュあり・エージェント無効（エージェント再起動）→ キャッシュから外す
+    - キャッシュなし・エージェント有効（Orchestrator 再起動、ロールバック失敗）→ エージェントを無効化
+    - エージェントに到達できない → 状態は変えない（到達不能の間は呼び出しも失敗する）
+
+    joined は「キャッシュあり」かつ「エージェント側が無効と確認できていない」で判定する。
+    到達不能は状態不明であってユーザーによる離脱ではないため、joined を False にしない
+    （False にすると、復旧時にユーザー操作なしで True へ戻り、勝手に再参加したように見える）。
+    到達可否は agent_reachable で別途返す。コンテナ再起動時はエージェントが無効状態で
+    復帰するため、上記①の分岐でキャッシュから外れる。
+    """
+    agent_enabled = await asyncio.to_thread(_get_custom_agent_enabled)
+    cached = bool(_custom_agent_cached_urls())
+    if agent_enabled is False and cached:
+        logging.warning("[AgentRegistry] エージェント側が無効のためキャッシュから外します")
+        _uncache_custom_agent()
+        cached = False
+    elif agent_enabled is True and not cached:
+        logging.warning("[AgentRegistry] キャッシュに無いためエージェント側を無効化します")
+        try:
+            await asyncio.to_thread(_set_custom_agent_enabled, False)
+            agent_enabled = False
+        except Exception as e:
+            logging.warning("[AgentRegistry] 無効化に失敗: %s", e)
+    return {
+        "joined": cached and agent_enabled is not False,
+        "cached": cached,
+        "agent_enabled": agent_enabled,
+        "agent_reachable": agent_enabled is not None,
+    }
+
+
+@app.on_event("startup")
+async def _reconcile_custom_agent_on_startup():
+    """Orchestrator 起動時（キャッシュ空）に、前回から有効のまま残ったエージェントを無効化する。"""
+    if not a2s_server_4_url:
+        return
+    async with _custom_agent_lock:
+        await _reconcile_custom_agent()
+
+
+@app.post("/agent-registry")
+async def set_agent_registry(request: Request):
+    """カスタムエージェントを MAS に参加・離脱させる。
+
+    リクエスト JSON: {"enabled": true | false}
+    """
+    if not a2s_server_4_url:
+        return JSONResponse({"error": "AWS_A2A_SERVER_RUNTIME_4_URL is not configured"}, status_code=400)
+    try:
+        payload = await request.json()
+    except Exception:
+        return JSONResponse({"error": "invalid JSON"}, status_code=400)
+    enabled = payload.get("enabled") if isinstance(payload, dict) else None
+    if not isinstance(enabled, bool):
+        return JSONResponse({"error": "enabled must be a boolean"}, status_code=400)
+
+    async with _custom_agent_lock:
+        try:
+            if enabled:
+                # エージェント側を先に有効化しないとカード取得が 503 になる
+                await asyncio.to_thread(_set_custom_agent_enabled, True)
+                await _provider._discover_agent_card(a2s_server_4_url)
+            else:
+                # 先にエージェント側で受け付けを拒否し、成功した場合のみキャッシュから外す。
+                # 逆順だと無効化失敗時に「キャッシュなし・エージェント有効」が残り、
+                # 直接送信でカードが再取得されて再参加してしまう。
+                await asyncio.to_thread(_set_custom_agent_enabled, False)
+                _uncache_custom_agent()
+        except Exception as e:
+            logging.exception("[AgentRegistry] enabled=%s failed", enabled)
+            if enabled:
+                # カード取得に失敗した場合、エージェント側だけ有効のまま残らないよう戻す
+                # （戻しにも失敗した場合は次回の照合で無効化される）
+                try:
+                    await asyncio.to_thread(_set_custom_agent_enabled, False)
+                except Exception:
+                    logging.warning("[AgentRegistry] rollback (disable) failed")
+            state = await _reconcile_custom_agent()
+            return JSONResponse({"error": str(e), **state}, status_code=502)
+
+        state = await _reconcile_custom_agent()
+    logging.info("[AgentRegistry] custom agent state=%s url=%s", state, a2s_server_4_url)
+    return JSONResponse({"status": "ok", "url": a2s_server_4_url, **state})
+
+
+@app.get("/agent-registry")
+async def get_agent_registry():
+    """カスタムエージェントの参加状態（照合済み）と、Orchestrator から見えるエージェント一覧を返す。"""
+    state: dict = {"joined": False, "cached": False, "agent_enabled": None, "agent_reachable": False}
+    if a2s_server_4_url:
+        async with _custom_agent_lock:
+            state = await _reconcile_custom_agent()
+    return JSONResponse({
+        "url": a2s_server_4_url,
+        **state,
+        "discovered_agents": [
+            {"url": u, "name": getattr(card, "name", "")}
+            for u, card in list(_provider._discovered_agents.items())
+        ],
     })
 
 

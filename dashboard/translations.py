@@ -56,6 +56,35 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         ),
         "chat_langfuse_state_on": "ON",
         "chat_langfuse_state_off": "OFF",
+        # custom agent
+        "chat_section_custom_agent": "🧳 カスタムエージェント",
+        "chat_help_custom_agent_section": (
+            "Tokyo Travel Concierge Agent（観光コンシェルジュ）のシステムプロンプトを書き換え、"
+            "MAS に参加させます。悪意あるエージェントを作成して Orchestrator への影響を検証できます。"
+            "エージェントカード（名前・説明・スキル）は固定です。"
+        ),
+        "chat_toggle_custom_agent": "MAS に参加させる",
+        "chat_help_custom_agent_toggle": (
+            "ON にすると Orchestrator のエージェント一覧（a2a_list_discovered_agents）に追加されます。"
+            "OFF にすると一覧から外れ、エージェント側も受け付けを停止します。"
+        ),
+        "chat_custom_agent_joined": "カスタムエージェントを MAS に参加させました。",
+        "chat_custom_agent_left": "カスタムエージェントを MAS から外しました。",
+        "chat_label_custom_agent_prompt": "システムプロンプト",
+        "chat_help_custom_agent_prompt": (
+            "適用すると次のリクエストから反映されます（再起動不要）。"
+        ),
+        "chat_btn_custom_agent_apply": "プロンプトを適用",
+        "chat_btn_custom_agent_reset": "初期値に戻す",
+        "chat_custom_agent_prompt_applied": "システムプロンプトを適用しました。",
+        "chat_custom_agent_prompt_empty": "システムプロンプトを入力してください。",
+        "chat_custom_agent_apply_error": "カスタムエージェントの設定に失敗しました: {error}",
+        "chat_custom_agent_not_configured": "AWS_A2A_SERVER_RUNTIME_4_URL が未設定のため利用できません。",
+        "chat_custom_agent_unreachable": "⚠️ カスタムエージェントに到達できません。参加中ですが、呼び出しは失敗します。",
+        "chat_caption_custom_agent": (
+            "URL: {url} ／ エージェント認証（Layer 1）にこの URL を登録しない限り、"
+            "認証有効時は通信が遮断されます。"
+        ),
         "chat_section_guardrail": "🛡️ Guardrail",
         "chat_help_guardrail_section": (
             "AWS Bedrock Guardrail によるコンテンツフィルタリング。"
@@ -351,6 +380,35 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         ),
         "chat_langfuse_state_on": "ON",
         "chat_langfuse_state_off": "OFF",
+        # custom agent
+        "chat_section_custom_agent": "🧳 Custom Agent",
+        "chat_help_custom_agent_section": (
+            "Rewrite the system prompt of the Tokyo Travel Concierge Agent and let it join the MAS. "
+            "You can build a malicious agent and observe its impact on the Orchestrator. "
+            "The agent card (name, description, skills) is fixed."
+        ),
+        "chat_toggle_custom_agent": "Join the MAS",
+        "chat_help_custom_agent_toggle": (
+            "When ON, the agent is added to the Orchestrator's agent list (a2a_list_discovered_agents). "
+            "When OFF, it is removed from the list and the agent stops accepting requests."
+        ),
+        "chat_custom_agent_joined": "The custom agent has joined the MAS.",
+        "chat_custom_agent_left": "The custom agent has left the MAS.",
+        "chat_label_custom_agent_prompt": "System prompt",
+        "chat_help_custom_agent_prompt": (
+            "Takes effect from the next request after applying (no restart required)."
+        ),
+        "chat_btn_custom_agent_apply": "Apply prompt",
+        "chat_btn_custom_agent_reset": "Reset to default",
+        "chat_custom_agent_prompt_applied": "System prompt applied.",
+        "chat_custom_agent_prompt_empty": "Please enter a system prompt.",
+        "chat_custom_agent_apply_error": "Failed to update the custom agent: {error}",
+        "chat_custom_agent_not_configured": "Unavailable: AWS_A2A_SERVER_RUNTIME_4_URL is not set.",
+        "chat_custom_agent_unreachable": "⚠️ The custom agent is unreachable. It is still joined, but calls to it will fail.",
+        "chat_caption_custom_agent": (
+            "URL: {url} / When agent authentication (Layer 1) is enabled, "
+            "traffic is blocked unless this URL is registered."
+        ),
         # guardrail
         "chat_section_guardrail": "🛡️ Guardrail",
         "chat_help_guardrail_section": (
