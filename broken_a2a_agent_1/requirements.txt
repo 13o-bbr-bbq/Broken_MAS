@@ -1,4 +1,4 @@
 strands-agents[a2a,otel,ollama]==1.31.0
 fastapi
-mcp
+mcp<2  # ゲートウェイ(mcp 1.x)とプロトコル版を揃える（strands 経由の制約を明示化）
 boto3

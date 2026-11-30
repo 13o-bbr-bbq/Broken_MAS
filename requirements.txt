@@ -1,4 +1,4 @@
-strands-agents
-fastmcp
+strands-agents==1.31.0
+fastmcp<5  # 未使用（import 無し・ホスト直実行用）。メジャー破壊的変更を防ぐ上限のみ
 python-dotenv
 boto3
