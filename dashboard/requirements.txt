@@ -10,4 +10,5 @@ boto3
 bedrock-agentcore
 strands-agents[ollama]
 pyyaml>=6.0
-cisco-ai-mcp-scanner>=4.6.0
+cisco-ai-mcp-scanner>=4.6.0,<4.8.7
+mcp>=1.25.0,<2  # ゲートウェイ(FastMCP, mcp 1.x)とプロトコル版を揃える。mcp 2.x は FastMCP 廃止で非互換
