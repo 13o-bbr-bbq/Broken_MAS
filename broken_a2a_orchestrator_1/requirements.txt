@@ -1,6 +1,6 @@
 strands-agents[a2a,otel,ollama]==1.31.0
 strands-agents-tools==0.2.23
-bedrock-agentcore[strands-agents]
+bedrock-agentcore[strands-agents]==1.14.1  # strands 1.31.0 と両立する動作確認済み版に固定
 fastapi
 uvicorn[standard]
 boto3
